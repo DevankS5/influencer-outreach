@@ -1,0 +1,75 @@
+"""Interactive discovery for the dashboard: keywords in, filtered and drafted creators out, inside a time budget.
+
+Same pipeline as `outreach.cli run --provider bluesky`, bounded so one request fits a serverless function limit.
+"""
+import os
+import re
+import time
+from . import db
+from .discovery import bluesky
+from .enrichment import enrich
+from .filtering import classify
+from .personalization import generate
+
+MAX_TERMS = 3
+MAX_TERM_LENGTH = 64
+MAX_LIMIT = 25
+AI_DRAFTS = 3          # LLM drafts per search; the rest get the labelled offline draft
+DEADLINE = 38          # seconds for discovery; the function limit is 60
+AI_DEADLINE = 50       # stop starting LLM calls after this
+
+
+def parse_terms(raw):
+    """Split comma/newline separated input; accept @handles and bsky.app profile links as handles."""
+    if not isinstance(raw, str): raise ValueError('Enter at least one keyword or handle')
+    terms = []
+    for part in re.split(r'[,\n]', raw):
+        term = part.strip()
+        link = re.search(r'bsky\.app/profile/([^/?#\s]+)', term)
+        if link: term = link.group(1)
+        term = term.lstrip('@').strip()
+        if not term: continue
+        if len(term) > MAX_TERM_LENGTH: raise ValueError(f'Keep each keyword under {MAX_TERM_LENGTH} characters')
+        if term.lower() not in (t.lower() for t in terms): terms.append(term)
+    if not terms: raise ValueError('Enter at least one keyword or handle')
+    if len(terms) > MAX_TERMS: raise ValueError(f'Use at most {MAX_TERMS} keywords per search')
+    return terms
+
+
+def run(raw_query, limit, campaign, source=bluesky, clock=time.monotonic):
+    terms = parse_terms(raw_query)
+    try: limit = int(limit)
+    except (TypeError, ValueError): raise ValueError('Limit must be a number') from None
+    if not 1 <= limit <= MAX_LIMIT: raise ValueError(f'Limit must be 1–{MAX_LIMIT}')
+    start = clock()
+    found, truncated = [], False
+    for p in source(limit, queries=terms):
+        p = classify(enrich(p))
+        db.save_profile(p)
+        found.append(p)
+        if clock() - start > DEADLINE:
+            truncated = True
+            break
+    db.event('live_discovery', f'terms={terms!r} requested={limit} fetched={len(found)} truncated={truncated}')
+
+    drafted = ai_drafted = ai_attempts = 0
+    use_llm = bool(os.getenv('LLM_API_KEY'))
+    for p in (x for x in found if x['filter_status'] == 'passed'):
+        made = False
+        # The cap counts attempts, not successes: it bounds request time when the provider is slow or down.
+        if use_llm and ai_attempts < AI_DRAFTS and clock() - start < AI_DEADLINE:
+            ai_attempts += 1
+            try:
+                made = generate(p, campaign, 'llm', attempts=1, timeout=12)
+                ai_drafted += int(made)
+            except ValueError as e:
+                db.event('generation_error', f'{p["id"]}: {e}')
+        if not made:
+            made = generate(p, campaign, 'offline')
+        drafted += int(made)
+
+    passed = [p for p in found if p['filter_status'] == 'passed']
+    return {'terms': terms, 'requested': limit, 'checked': len(found), 'truncated': truncated,
+            'qualified': len(passed), 'with_email': sum(p['email'] != 'Not Found' for p in passed),
+            'drafted': drafted, 'ai_drafted': ai_drafted, 'ids': [p['id'] for p in found],
+            'seconds': round(clock() - start, 1)}
