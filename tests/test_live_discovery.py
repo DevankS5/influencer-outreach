@@ -230,3 +230,13 @@ def test_handle_and_keyword_results_are_not_double_counted():
     creators = [handled(1, 'savannah.dev'), handled(2, 'other.bsky.social')]
     result = live_discovery.run('savannah.dev, python', 10, 'test', source=source_of(creators, []))
     assert result['ids'] == ['fixture:1', 'fixture:2'] and result['checked'] == 2
+
+
+def test_review_and_simulate_return_the_refreshed_dataset(server):
+    from outreach.personalization import generate
+    p = classify_fixture(fake_creator(1)); p['email'] = 'redacted@example.com'; db.save_profile(p)
+    generate(p, 'test')
+    status, body = post(server + '/api/review', {'id': 'fixture:1', 'approved': True})
+    assert status == 200 and body['data']['messages'][0]['approved'] == 1
+    status, body = post(server + '/api/simulate', {'id': 'fixture:1'})
+    assert body['results'][0]['status'] == 'simulated' and len(body['data']['deliveries']) == 1
