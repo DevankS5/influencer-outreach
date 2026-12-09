@@ -15,7 +15,8 @@ def restore(campaign):
     drafts = json.loads(LLM_MESSAGES.read_text(encoding='utf-8')) if LLM_MESSAGES.exists() else []
     with db.connect() as c:
         for m in drafts:
-            c.execute('''INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?,0,?)''',
+            c.execute('''INSERT OR IGNORE INTO messages(profile_id,campaign_id,subject,email_body,dm,generator,approved,created_at)
+                         VALUES(?,?,?,?,?,?,0,?)''',
                       (m['profile_id'], campaign, m['subject'], m['email_body'], m['dm'], m['generator'], m['created_at']))
     # Anything without a committed LLM draft gets the clearly labeled offline fallback.
     for p in db.profiles():

@@ -69,7 +69,7 @@ def test_run_caps_ai_drafts_and_falls_back_to_offline(monkeypatch):
     import outreach.personalization as personalization
     monkeypatch.setenv('LLM_API_KEY', 'test-key')
     calls = []
-    def fake_llm(p, attempts=4, timeout=70):
+    def fake_llm(p, attempts=4, timeout=70, focus=None):
         calls.append((attempts, timeout))
         if len(calls) == 2: raise ValueError('provider down')
         return personalization.offline_message(p)
@@ -127,3 +127,66 @@ def test_discover_endpoint_rejects_bad_input_and_source_failures(server, monkeyp
     monkeypatch.setattr(live_discovery, 'run', lambda q, limit, campaign: real_run(q, limit, campaign, source=broken))
     status, body = post(server + '/api/discover', {'query': 'python'})
     assert status == 502 and 'retry' in body['error']
+
+
+def topical_creator():
+    p = fake_creator(9)
+    p['bio'] = 'Synthetic software developer fixture who teaches kids to code.'
+    p['recent_posts'][0]['text'] = 'Release notes for my Python library'
+    p['recent_posts'][2]['text'] = 'Running a coding club for teachers at our school this week'
+    return p
+
+
+def test_llm_prompt_carries_search_focus_and_matching_posts_first(monkeypatch):
+    import json
+    import outreach.personalization as personalization
+    sent = {}
+    class Reply:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return {'choices': [{'message': {'content': json.dumps(personalization.offline_message(topical_creator()))}}]}
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.update(json); return Reply()
+    monkeypatch.setenv('LLM_API_KEY', 'test-key')
+    monkeypatch.setattr(personalization.requests, 'post', fake_post)
+    personalization.llm_message(topical_creator(), attempts=1, focus=['teacher coding'])
+    payload = json.loads(sent['messages'][1]['content'])
+    assert payload['search_focus'] == ['teacher coding']
+    assert 'teachers' in payload['creator']['posts'][0]['text']
+    assert 'search_focus' in sent['messages'][0]['content']
+
+
+def test_offline_draft_quotes_the_post_matching_the_search():
+    from outreach.personalization import offline_message
+    m = offline_message(topical_creator(), ['teacher coding'])
+    assert 'coding club for teachers' in m['email_body']
+    plain = offline_message(topical_creator(), ['kubernetes'])
+    assert 'kubernetes' not in plain['email_body'].lower()
+
+
+def test_regenerate_keeps_the_search_the_draft_was_written_for():
+    from outreach.personalization import generate
+    p = classify_fixture(topical_creator())
+    assert generate(p, 'test', 'offline', focus=['teacher coding'])
+    assert generate(p, 'test', 'offline', overwrite=True)
+    assert db.messages('test')[0]['focus'] == 'teacher coding'
+
+
+def classify_fixture(p):
+    from outreach.enrichment import enrich
+    from outreach.filtering import classify
+    p = classify(enrich(p)); db.save_profile(p); return p
+
+
+def test_init_adds_focus_column_to_an_older_database(tmp_path, monkeypatch):
+    import sqlite3
+    path = tmp_path / 'old.sqlite3'
+    con = sqlite3.connect(path)
+    con.execute('CREATE TABLE messages (profile_id TEXT, campaign_id TEXT, subject TEXT, email_body TEXT, dm TEXT, '
+                'generator TEXT, approved INTEGER, created_at TEXT, PRIMARY KEY(profile_id,campaign_id))')
+    con.commit(); con.close()
+    monkeypatch.setenv('DATABASE_PATH', str(path))
+    db.init()
+    with db.connect() as c:
+        assert 'focus' in {r['name'] for r in c.execute('PRAGMA table_info(messages)')}

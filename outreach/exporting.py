@@ -24,7 +24,7 @@ def export(campaign, directory):
         'engagement_window','category','content_themes','email','email_source','website','audience_age','audience_gender','audience_geography',
         'filter_status','filter_reasons','brand_fit','observed_at','data_source','data_warnings']
     csv_file(root/'influencers.csv',fields,ps)
-    csv_file(root/'messages.csv',['name','profile_id','campaign_id','subject','email_body','dm','generator','approved','created_at'],
+    csv_file(root/'messages.csv',['name','profile_id','campaign_id','subject','email_body','dm','generator','focus','approved','created_at'],
              [dict(m,name=next((p['name'] for p in ps if p['id']==m['profile_id']),'')) for m in ms])
     with connect() as c:
         deliveries=[dict(r) for r in c.execute('SELECT * FROM deliveries WHERE campaign_id=?',(campaign,))]
