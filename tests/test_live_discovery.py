@@ -203,3 +203,30 @@ def test_init_adds_focus_column_to_an_older_database(tmp_path, monkeypatch):
     db.init()
     with db.connect() as c:
         assert 'focus' in {r['name'] for r in c.execute('PRAGMA table_info(messages)')}
+
+
+def handled(i, handle, followers=12000):
+    p = fake_creator(i, followers); p['handle'] = handle; return p
+
+
+def test_pasted_handle_returns_only_the_exact_account():
+    seen = []
+    same_name = [handled(1, 'savannah-fan.bsky.social', 40), handled(2, 'savannah.dev')]
+    result = live_discovery.run('https://bsky.app/profile/savannah.dev', 10, 'test', source=source_of(same_name, seen))
+    assert result['ids'] == ['fixture:2'] and result['handles_not_found'] == []
+    assert seen == [['savannah.dev']]
+
+
+def test_unknown_handle_falls_back_to_keyword_search_and_is_reported():
+    seen = []
+    result = live_discovery.run('node.js, python', 10, 'test',
+                                source=source_of([handled(1, 'someone.bsky.social')], seen))
+    assert result['handles_not_found'] == ['node.js']
+    assert seen == [['node.js'], ['python', 'node.js']]
+    assert result['ids'] == ['fixture:1']
+
+
+def test_handle_and_keyword_results_are_not_double_counted():
+    creators = [handled(1, 'savannah.dev'), handled(2, 'other.bsky.social')]
+    result = live_discovery.run('savannah.dev, python', 10, 'test', source=source_of(creators, []))
+    assert result['ids'] == ['fixture:1', 'fixture:2'] and result['checked'] == 2

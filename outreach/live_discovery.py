@@ -17,6 +17,12 @@ MAX_LIMIT = 25
 AI_DRAFTS = 3          # LLM drafts per search; the rest get the labelled offline draft
 DEADLINE = 38          # seconds for discovery; the function limit is 60
 AI_DEADLINE = 50       # stop starting LLM calls after this
+HANDLE_CANDIDATES = 5  # search results checked for an exact handle match
+
+
+def is_handle(term):
+    """bsky handles are dotted domains with no spaces, e.g. savannah.dev or name.bsky.social."""
+    return bool(re.fullmatch(r'[a-z0-9-]+(\.[a-z0-9-]+)+', term.lower()))
 
 
 def parse_terms(raw):
@@ -42,14 +48,29 @@ def run(raw_query, limit, campaign, source=bluesky, clock=time.monotonic):
     except (TypeError, ValueError): raise ValueError('Limit must be a number') from None
     if not 1 <= limit <= MAX_LIMIT: raise ValueError(f'Limit must be 1–{MAX_LIMIT}')
     start = clock()
-    found, truncated = [], False
-    for p in source(limit, queries=terms):
+    found, truncated, missing = [], False, []
+    handles = [t for t in terms if is_handle(t)]
+    keywords = [t for t in terms if t not in handles]
+
+    def keep(p):
+        nonlocal truncated
         p = classify(enrich(p))
         db.save_profile(p)
         found.append(p)
-        if clock() - start > DEADLINE:
-            truncated = True
-            break
+        truncated = clock() - start > DEADLINE
+        return truncated
+
+    # A pasted handle means that one account: search it, keep only the exact match.
+    for handle in handles:
+        match = next((p for p in source(HANDLE_CANDIDATES, queries=[handle])
+                      if p.get('handle', '').lower() == handle.lower()), None)
+        if match is None: missing.append(handle)   # no such account: fall back to a keyword search
+        elif keep(match): break
+    keywords += missing
+    if keywords and not truncated:
+        for p in source(limit, queries=keywords):
+            if p['id'] in {x['id'] for x in found}: continue
+            if keep(p): break
     db.event('live_discovery', f'terms={terms!r} requested={limit} fetched={len(found)} truncated={truncated}')
 
     drafted = ai_drafted = ai_attempts = 0
@@ -80,4 +101,4 @@ def run(raw_query, limit, campaign, source=bluesky, clock=time.monotonic):
     return {'terms': terms, 'requested': limit, 'checked': len(found), 'truncated': truncated,
             'qualified': len(passed), 'with_email': sum(p['email'] != 'Not Found' for p in passed),
             'drafted': drafted, 'ai_drafted': ai_drafted, 'ids': [p['id'] for p in found],
-            'seconds': round(clock() - start, 1)}
+            'handles_not_found': missing, 'seconds': round(clock() - start, 1)}
