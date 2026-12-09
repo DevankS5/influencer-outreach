@@ -147,3 +147,15 @@ def test_mocked_llm(creator,monkeypatch):
 def test_failed_profile_no_message(creator):
     creator['filter_status']='failed';db.save_profile(creator)
     assert generate(creator,'test') is False
+
+
+def test_llm_rate_limited_every_attempt_raises_instead_of_returning_none(creator, monkeypatch):
+    import outreach.personalization as personalization
+    class Limited:
+        status_code = 429
+        headers = {'retry-after': '0'}
+    monkeypatch.setenv('LLM_API_KEY', 'test-key')
+    monkeypatch.setattr(personalization.requests, 'post', lambda *a, **k: Limited())
+    monkeypatch.setattr(personalization.time, 'sleep', lambda s: None)
+    with pytest.raises(ValueError, match='rate limited'):
+        personalization.llm_message(creator, attempts=2)
