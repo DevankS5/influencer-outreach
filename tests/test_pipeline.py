@@ -159,3 +159,18 @@ def test_llm_rate_limited_every_attempt_raises_instead_of_returning_none(creator
     monkeypatch.setattr(personalization.time, 'sleep', lambda s: None)
     with pytest.raises(ValueError, match='rate limited'):
         personalization.llm_message(creator, attempts=2)
+
+
+def test_redacted_documentation_address_simulates_but_never_sends_live():
+    from outreach.sending import sendable
+    assert sendable('redacted@example.com', live=False)
+    assert not sendable('redacted@example.com', live=True)
+    assert not sendable('Not Found', live=False)
+    assert sendable('creator@realdomain.dev', live=True)
+
+
+def test_simulate_works_for_the_redacted_snapshot_contact(creator):
+    creator['email'] = 'redacted@example.com'
+    db.save_profile(creator); generate(creator, 'demo'); approve(creator['id'], 'demo')
+    assert [r['status'] for r in send('demo', profile_id=creator['id'])] == ['simulated']
+    assert [r['status'] for r in send('demo', profile_id=creator['id'])] == ['duplicate_skipped']
