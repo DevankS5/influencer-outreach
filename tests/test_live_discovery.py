@@ -179,6 +179,19 @@ def classify_fixture(p):
     p = classify(enrich(p)); db.save_profile(p); return p
 
 
+def test_new_search_redrafts_unapproved_but_keeps_approved_drafts():
+    from outreach.sending import approve
+    creators = [fake_creator(1), fake_creator(2)]
+    live_discovery.run('python', 5, 'test', source=source_of(creators, []))
+    approve('fixture:1', 'test')
+    result = live_discovery.run('teacher coding', 5, 'test', source=source_of(creators, []))
+    focus = {m['profile_id']: (m['focus'], m['approved']) for m in db.messages('test')}
+    assert focus == {'fixture:1': ('python', 1), 'fixture:2': ('teacher coding', 0)}
+    assert result['drafted'] == 1
+    again = live_discovery.run('teacher coding', 5, 'test', source=source_of(creators, []))
+    assert again['drafted'] == 0
+
+
 def test_init_adds_focus_column_to_an_older_database(tmp_path, monkeypatch):
     import sqlite3
     path = tmp_path / 'old.sqlite3'

@@ -54,18 +54,26 @@ def run(raw_query, limit, campaign, source=bluesky, clock=time.monotonic):
 
     drafted = ai_drafted = ai_attempts = 0
     use_llm = bool(os.getenv('LLM_API_KEY'))
+    focus = ', '.join(terms)
+    with db.connect() as c:
+        current = {r['profile_id']: r for r in c.execute(
+            'SELECT profile_id, approved, focus FROM messages WHERE campaign_id=?', (campaign,))}
     for p in (x for x in found if x['filter_status'] == 'passed'):
         made = False
+        old = current.get(p['id'])
+        # An approved draft is the reviewer's decision: keep it. Otherwise write for this search.
+        if old and (old['approved'] or old['focus'] == focus): continue
+        overwrite = old is not None
         # The cap counts attempts, not successes: it bounds request time when the provider is slow or down.
         if use_llm and ai_attempts < AI_DRAFTS and clock() - start < AI_DEADLINE:
             ai_attempts += 1
             try:
-                made = generate(p, campaign, 'llm', attempts=1, timeout=12)
+                made = generate(p, campaign, 'llm', overwrite, terms, attempts=1, timeout=12)
                 ai_drafted += int(made)
             except ValueError as e:
                 db.event('generation_error', f'{p["id"]}: {e}')
         if not made:
-            made = generate(p, campaign, 'offline')
+            made = generate(p, campaign, 'offline', overwrite, terms)
         drafted += int(made)
 
     passed = [p for p in found if p['filter_status'] == 'passed']
