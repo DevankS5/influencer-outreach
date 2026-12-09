@@ -80,3 +80,50 @@ def test_run_caps_ai_drafts_and_falls_back_to_offline(monkeypatch):
     assert result['drafted'] == 6
     generators = [m['generator'] for m in db.messages('test')]
     assert sum(g.startswith('llm:') for g in generators) == live_discovery.AI_DRAFTS - 1
+
+
+@pytest.fixture
+def server(monkeypatch):
+    import threading
+    from http.server import ThreadingHTTPServer
+    import outreach.server as srv
+    monkeypatch.setattr(srv, '_last_discover', 0.0)
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), srv.make_handler('test'))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f'http://127.0.0.1:{httpd.server_address[1]}'
+    httpd.shutdown()
+
+
+def post(url, body):
+    import json, urllib.request, urllib.error
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req) as r: return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read())
+
+
+def test_discover_endpoint_returns_result_and_refreshed_data(server, monkeypatch):
+    real_run = live_discovery.run
+    monkeypatch.setattr(live_discovery, 'run', lambda q, limit, campaign: real_run(
+        q, limit, campaign, source=source_of([fake_creator(1), fake_creator(2, followers=10)], [])))
+    status, body = post(server + '/api/discover', {'query': 'python', 'limit': 5})
+    assert status == 200
+    assert body['result']['checked'] == 2 and body['result']['qualified'] == 1
+    assert {p['id'] for p in body['data']['profiles']} == {'fixture:1', 'fixture:2'}
+    assert len(body['data']['messages']) == 1
+    status, body = post(server + '/api/discover', {'query': 'python', 'limit': 5})
+    assert status == 429
+
+
+def test_discover_endpoint_rejects_bad_input_and_source_failures(server, monkeypatch):
+    import outreach.server as srv
+    from outreach.http import APIError
+    assert post(server + '/api/discover', {'query': 'a,b,c,d'})[0] == 400
+    monkeypatch.setattr(srv, '_last_discover', 0.0)
+    def broken(limit, queries):
+        raise APIError('GET searchActors failed (Timeout)')
+        yield
+    real_run = live_discovery.run
+    monkeypatch.setattr(live_discovery, 'run', lambda q, limit, campaign: real_run(q, limit, campaign, source=broken))
+    status, body = post(server + '/api/discover', {'query': 'python'})
+    assert status == 502 and 'retry' in body['error']

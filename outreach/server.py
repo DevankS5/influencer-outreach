@@ -8,9 +8,11 @@ from .config import ROOT
 from .db import profiles, messages, connect
 from .sending import approve, send
 from .personalization import generate
+from . import live_discovery
 
 
 _last_generate=0.0
+_last_discover=0.0
 
 
 def make_handler(campaign, token=''):
@@ -21,6 +23,9 @@ def make_handler(campaign, token=''):
             self.send_header('Content-Length',str(len(raw))); self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff')
             self.send_header('Referrer-Policy','no-referrer'); self.end_headers(); self.wfile.write(raw)
+        def snapshot(self):
+            with connect() as c: ds=[dict(r) for r in c.execute('SELECT * FROM deliveries WHERE campaign_id=?',(campaign,))]
+            return {'profiles':profiles(),'messages':messages(campaign),'deliveries':ds,'campaign':campaign}
         def allowed(self):
             return not token or secrets.compare_digest(self.headers.get('Authorization',''),'Bearer '+token)
         def do_GET(self):
@@ -29,8 +34,7 @@ def make_handler(campaign, token=''):
             if urlparse(self.path).path=='/health': return self.reply({'ok':True})
             if not self.allowed(): return self.reply({'error':'Enter dashboard token'},401)
             if urlparse(self.path).path=='/api/data':
-                with connect() as c: ds=[dict(r) for r in c.execute('SELECT * FROM deliveries WHERE campaign_id=?',(campaign,))]
-                return self.reply({'profiles':profiles(),'messages':messages(campaign),'deliveries':ds,'campaign':campaign})
+                return self.reply(self.snapshot())
             return self.reply({'error':'Not found'},404)
         def do_POST(self):
             if not self.allowed(): return self.reply({'error':'Unauthorized'},401)
@@ -43,6 +47,15 @@ def make_handler(campaign, token=''):
                 data=json.loads(self.rfile.read(length))
                 if self.path=='/api/review': approve(data['id'],campaign,bool(data.get('approved',True))); return self.reply({'ok':True})
                 if self.path=='/api/simulate': return self.reply({'results':send(campaign,profile_id=data.get('id'))})
+                if self.path=='/api/discover':
+                    # ponytail: per-instance cooldown; each search makes ~10-30 public Bluesky calls.
+                    global _last_discover
+                    if time.monotonic()-_last_discover<8: return self.reply({'error':'One search every few seconds, please retry shortly.'},429)
+                    _last_discover=time.monotonic()
+                    try: result=live_discovery.run(data.get('query'),data.get('limit',15),campaign)
+                    except RuntimeError as e: return self.reply({'error':'Bluesky search failed, please retry: '+str(e)[:120]},502)
+                    # Return the refreshed data too: on serverless the next GET may reach another instance.
+                    return self.reply({'result':result,'data':self.snapshot()})
                 if self.path=='/api/generate':
                     # ponytail: per-instance cooldown keeps a public demo from draining the LLM quota;
                     # use a shared rate limiter if this is ever multi-tenant.
