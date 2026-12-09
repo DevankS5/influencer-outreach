@@ -45,8 +45,9 @@ def make_handler(campaign, token=''):
                 length=int(self.headers.get('Content-Length','0'))
                 if not 0<length<=4096: raise ValueError('Invalid request length')
                 data=json.loads(self.rfile.read(length))
-                if self.path=='/api/review': approve(data['id'],campaign,bool(data.get('approved',True))); return self.reply({'ok':True})
-                if self.path=='/api/simulate': return self.reply({'results':send(campaign,profile_id=data.get('id'))})
+                # Mutations return the refreshed dataset: one round trip, and no dependence on which instance serves a later GET.
+                if self.path=='/api/review': approve(data['id'],campaign,bool(data.get('approved',True))); return self.reply({'ok':True,'data':self.snapshot()})
+                if self.path=='/api/simulate': return self.reply({'results':send(campaign,profile_id=data.get('id')),'data':self.snapshot()})
                 if self.path=='/api/discover':
                     # ponytail: per-instance cooldown; each search makes ~10-30 public Bluesky calls.
                     global _last_discover
@@ -65,7 +66,7 @@ def make_handler(campaign, token=''):
                     p=next((p for p in profiles() if p['id']==data['id']),None)
                     if not p: raise ValueError('Unknown profile')
                     if not generate(p,campaign,'llm',overwrite=True): raise ValueError('Only qualified creators get drafts')
-                    return self.reply({'ok':True})
+                    return self.reply({'ok':True,'data':self.snapshot()})
                 return self.reply({'error':'Not found'},404)
             except (ValueError,KeyError,TypeError) as e: return self.reply({'error':str(e)},400)
         def log_message(self, fmt,*args): pass

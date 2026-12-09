@@ -31,6 +31,14 @@ def smtp_settings():
     return config
 
 
+# RFC 2606 documentation domains: the redacted demo snapshot uses them. Safe to simulate, never sent.
+DOCUMENTATION_DOMAINS={'example.com','example.org','example.net'}
+
+def sendable(address, live):
+    if valid_email(address): return True
+    return (not live and address.isprintable() and '@' in address
+            and address.rsplit('@',1)[1].lower() in DOCUMENTATION_DOMAINS)
+
 def send(campaign, live=False, profile_id=None):
     settings=smtp_settings() if live else None
     mode='live' if live else 'simulation'; by_id={m['profile_id']:m for m in messages(campaign)}
@@ -38,7 +46,7 @@ def send(campaign, live=False, profile_id=None):
     for p in profiles():
         if profile_id and p['id']!=profile_id: continue
         m=by_id.get(p['id']); address=p.get('email','')
-        if p.get('filter_status')!='passed' or not m or not m['approved'] or not valid_email(address): continue
+        if p.get('filter_status')!='passed' or not m or not m['approved'] or not sendable(address,live): continue
         address=address.lower()
         message_id='<'+str(uuid.uuid4())+'@outreach.local>'
         # One atomic INSERT is the reservation. Unique constraints protect parallel workers.
